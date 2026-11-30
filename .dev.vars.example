@@ -1,0 +1,3 @@
+# Copy thành .dev.vars để chạy thử trên máy (npm run dev)
+ADMIN_PASSWORD=doi-mat-khau-nay
+APP_SECRET=chuoi-ngau-nhien-dai-it-nhat-32-ky-tu

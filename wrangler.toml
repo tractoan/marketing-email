@@ -1,0 +1,27 @@
+name = "email-marketing"
+main = "src/index.ts"
+compatibility_date = "2025-09-01"
+
+# Giao diện web (thư mục public) được phục vụ trực tiếp bởi Cloudflare
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+# Cơ sở dữ liệu D1: tạo bằng `npx wrangler d1 create email-marketing` rồi dán database_id vào đây
+[[d1_databases]]
+binding = "DB"
+database_name = "email-marketing"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+# Durable Object chạy vòng lặp gửi mail (mỗi chiến dịch một instance, dùng alarm để hẹn giờ)
+[[durable_objects.bindings]]
+name = "SENDER"
+class_name = "CampaignSender"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["CampaignSender"]
+
+[observability]
+enabled = true

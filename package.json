@@ -1,0 +1,21 @@
+{
+  "name": "marketing-email",
+  "version": "1.0.0",
+  "description": "Công cụ gửi email marketing chạy trên Cloudflare Workers",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc",
+    "db:migrate:local": "wrangler d1 migrations apply email-marketing --local",
+    "db:migrate": "wrangler d1 migrations apply email-marketing --remote"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261129.1",
+    "mammoth": "^1.13.0",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.169.1",
+    "xlsx": "^0.18.5"
+  },
+  "private": true,
+  "type": "module"
+}

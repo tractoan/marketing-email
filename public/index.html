@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gửi Email Marketing</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='%232563eb' d='M2 5h20v14H2z'/><path fill='white' d='M3 6l9 7 9-7v1.6l-9 7-9-7z'/></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Đăng nhập -->
+  <div id="login" class="login hidden">
+    <form id="loginForm" class="login-card">
+      <div class="brand big">✉️ Email Marketing</div>
+      <p class="muted">Nhập mật khẩu quản trị để tiếp tục</p>
+      <input type="password" id="loginPass" placeholder="Mật khẩu" autocomplete="current-password" required>
+      <button class="btn primary" type="submit">Đăng nhập</button>
+      <div id="loginErr" class="err"></div>
+    </form>
+  </div>
+
+  <div id="app" class="hidden">
+    <header class="topbar">
+      <div class="brand">✉️ Email Marketing</div>
+      <nav class="tabs">
+        <a href="#campaigns" data-tab="campaigns">Chiến dịch</a>
+        <a href="#lists" data-tab="lists">Người nhận</a>
+        <a href="#blocked" data-tab="blocked">Danh sách chặn</a>
+        <a href="#settings" data-tab="settings">Cấu hình SMTP</a>
+      </nav>
+      <button id="logoutBtn" class="btn ghost sm">Đăng xuất</button>
+    </header>
+
+    <main>
+      <!-- ============ CHIẾN DỊCH ============ -->
+      <section id="tab-campaigns" class="tab">
+        <div id="campaignListView">
+          <div class="row-between">
+            <h2>Chiến dịch</h2>
+            <button class="btn primary" id="newCampaignBtn">+ Tạo chiến dịch</button>
+          </div>
+          <div id="campaignList" class="cards"></div>
+        </div>
+
+        <div id="campaignView" class="hidden">
+          <div class="row-between">
+            <div class="row">
+              <button class="btn ghost sm" id="backToCampaigns">← Danh sách</button>
+              <input id="cName" class="title-input" placeholder="Tên chiến dịch">
+              <span id="cStatus" class="badge"></span>
+            </div>
+            <div class="row">
+              <span id="saveState" class="muted small"></span>
+              <button class="btn" id="cDuplicate" title="Tạo bản sao chiến dịch">Nhân bản</button>
+              <button class="btn danger-ghost" id="cDelete">Xóa</button>
+              <button class="btn primary" id="cSave">Lưu</button>
+            </div>
+          </div>
+
+          <!-- Điều khiển gửi -->
+          <div class="panel control">
+            <div class="progress-wrap">
+              <div class="stats" id="cStats"></div>
+              <div class="progress"><div id="cProgress"></div></div>
+              <div id="cNext" class="muted small"></div>
+              <div id="cError" class="err small"></div>
+            </div>
+            <div class="control-btns">
+              <button class="btn success" id="cStart">▶ Bắt đầu</button>
+              <button class="btn warn" id="cPause">⏸ Tạm dừng</button>
+              <button class="btn" id="cRestart" title="Xóa trạng thái và gửi lại cho tất cả mọi người">↺ Gửi lại từ đầu</button>
+              <button class="btn" id="cRetry" title="Chỉ gửi lại cho các email bị lỗi">⟳ Gửi lại email lỗi</button>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <!-- Nội dung -->
+            <div class="panel">
+              <h3>1. Nội dung email</h3>
+              <label>Tiêu đề</label>
+              <input id="cSubject" placeholder="VD: {{ten|Bạn}} ơi, ưu đãi đặc biệt dành cho bạn">
+              <div class="row-between mt">
+                <label class="m0">Nội dung</label>
+                <div class="row">
+                  <label class="btn sm file-btn">📄 Tải lên Word / TXT / HTML
+                    <input type="file" id="contentFile" accept=".docx,.txt,.html,.htm,.md" hidden>
+                  </label>
+                </div>
+              </div>
+              <div class="editor-toolbar" id="toolbar">
+                <select data-cmd="formatBlock" title="Kiểu đoạn">
+                  <option value="p">Đoạn văn</option>
+                  <option value="h1">Tiêu đề 1</option>
+                  <option value="h2">Tiêu đề 2</option>
+                  <option value="h3">Tiêu đề 3</option>
+                  <option value="blockquote">Trích dẫn</option>
+                </select>
+                <button data-cmd="bold" title="Đậm"><b>B</b></button>
+                <button data-cmd="italic" title="Nghiêng"><i>I</i></button>
+                <button data-cmd="underline" title="Gạch chân"><u>U</u></button>
+                <label class="color-btn" title="Màu chữ">A<input type="color" data-cmd="foreColor" value="#d93025"></label>
+                <span class="sep"></span>
+                <button data-cmd="insertUnorderedList" title="Danh sách">• ≡</button>
+                <button data-cmd="insertOrderedList" title="Danh sách số">1. ≡</button>
+                <button data-cmd="justifyLeft" title="Căn trái">⯇</button>
+                <button data-cmd="justifyCenter" title="Căn giữa">≡</button>
+                <button data-cmd="justifyRight" title="Căn phải">⯈</button>
+                <span class="sep"></span>
+                <button data-cmd="link" title="Chèn liên kết">🔗</button>
+                <button data-cmd="image" title="Chèn ảnh từ URL">🖼</button>
+                <button data-cmd="button" title="Chèn nút bấm">▭ Nút</button>
+                <button data-cmd="removeFormat" title="Xóa định dạng">⌫</button>
+                <span class="sep"></span>
+                <select id="mergeTag" title="Chèn biến cá nhân hóa">
+                  <option value="">{{ }} Chèn biến…</option>
+                </select>
+                <span class="grow"></span>
+                <button data-mode="html" id="htmlToggle" title="Sửa mã HTML">&lt;/&gt; HTML</button>
+              </div>
+              <div id="editor" class="editor" contenteditable="true"></div>
+              <textarea id="htmlSource" class="editor code hidden" spellcheck="false"></textarea>
+              <p class="hint">Biến cá nhân hóa: <code>{{name}}</code> họ tên, <code>{{ten}}</code> tên gọi, <code>{{email}}</code>, các cột khác trong file Excel (VD <code>{{cong_ty}}</code>). Giá trị mặc định: <code>{{ten|Quý khách}}</code>. Link hủy đăng ký: <code>{{unsubscribe_url}}</code> (tự thêm cuối email nếu bạn không chèn).</p>
+              <div class="row mt">
+                <button class="btn" id="previewBtn">👁 Xem trước</button>
+                <input id="testTo" placeholder="email nhận thử" class="w-auto">
+                <button class="btn" id="testSendBtn">✈ Gửi thử</button>
+              </div>
+              <div id="testResult" class="small mt"></div>
+            </div>
+
+            <div>
+              <!-- Người nhận -->
+              <div class="panel">
+                <h3>2. Người nhận</h3>
+                <label>Gửi tới danh sách</label>
+                <div id="cLists" class="checklist"></div>
+                <label class="mt">Loại trừ người có trong danh sách</label>
+                <div id="cExcludeLists" class="checklist"></div>
+                <div class="grid-2 tight mt">
+                  <div>
+                    <label>Bộ lọc: CHỈ gửi nếu khớp</label>
+                    <textarea id="cInclude" rows="4" placeholder="@gmail.com&#10;*@*.edu.vn&#10;tinh:Hà Nội"></textarea>
+                  </div>
+                  <div>
+                    <label>Bộ lọc: KHÔNG gửi nếu khớp</label>
+                    <textarea id="cExclude" rows="4" placeholder="@congty-doi-thu.com&#10;admin*&#10;abc@xyz.com"></textarea>
+                  </div>
+                </div>
+                <details class="hint">
+                  <summary>Cú pháp bộ lọc</summary>
+                  Mỗi dòng một quy tắc (hoặc phân tách bằng dấu phẩy):
+                  <ul>
+                    <li><code>@gmail.com</code> — email thuộc tên miền</li>
+                    <li><code>*@*.edu.vn</code>, <code>sale?@*</code> — ký tự đại diện (* nhiều ký tự, ? một ký tự)</li>
+                    <li><code>abc@xyz.com</code> — đúng địa chỉ email</li>
+                    <li><code>ten:Nguyễn</code>, <code>tinh:Hà Nội</code> — cột (tên trường) chứa giá trị</li>
+                    <li><code>vip</code> — từ khóa xuất hiện trong email hoặc tên</li>
+                  </ul>
+                  Email trùng giữa các danh sách chỉ được gửi 1 lần. Người trong <b>Danh sách chặn</b> / đã hủy đăng ký luôn bị bỏ qua.
+                </details>
+                <div class="row mt">
+                  <button class="btn sm" id="countBtn">Đếm người nhận</button>
+                  <span id="countResult" class="small"></span>
+                </div>
+              </div>
+
+              <!-- Lịch gửi -->
+              <div class="panel">
+                <h3>3. Tốc độ &amp; thời gian gửi</h3>
+                <div class="grid-2 tight">
+                  <div>
+                    <label>Khoảng cách mỗi email (giây) — từ</label>
+                    <input type="number" id="cDelayMin" min="0" max="86400">
+                  </div>
+                  <div>
+                    <label>đến (ngẫu nhiên trong khoảng)</label>
+                    <input type="number" id="cDelayMax" min="0" max="86400">
+                  </div>
+                  <div>
+                    <label>Chỉ gửi từ (giờ VN)</label>
+                    <select id="cWinStart"></select>
+                  </div>
+                  <div>
+                    <label>đến</label>
+                    <select id="cWinEnd"></select>
+                  </div>
+                </div>
+                <p class="hint" id="speedHint"></p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Nhật ký gửi -->
+          <div class="panel">
+            <div class="row-between">
+              <h3>Nhật ký gửi</h3>
+              <div class="row">
+                <select id="sendFilter" class="w-auto">
+                  <option value="">Tất cả</option>
+                  <option value="pending">Chờ gửi</option>
+                  <option value="sent">Đã gửi</option>
+                  <option value="failed">Lỗi</option>
+                  <option value="skipped">Bỏ qua</option>
+                </select>
+                <input id="sendSearch" placeholder="Tìm email…" class="w-auto">
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="tbl">
+                <thead><tr><th>Email</th><th>Tên</th><th>Trạng thái</th><th>Thời gian</th><th>Ghi chú</th></tr></thead>
+                <tbody id="sendRows"></tbody>
+              </table>
+            </div>
+            <div id="sendPager" class="pager"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ NGƯỜI NHẬN ============ -->
+      <section id="tab-lists" class="tab hidden">
+        <div class="lists-layout">
+          <aside class="panel list-side">
+            <div class="row-between">
+              <h3>Danh sách</h3>
+              <button class="btn sm primary" id="newListBtn">+ Mới</button>
+            </div>
+            <ul id="listNav" class="list-nav"></ul>
+          </aside>
+          <div class="panel list-main">
+            <div id="listEmpty" class="empty">Chọn hoặc tạo một danh sách người nhận.</div>
+            <div id="listDetail" class="hidden">
+              <div class="row-between">
+                <div class="row">
+                  <input id="listName" class="title-input">
+                  <span id="listCount" class="badge"></span>
+                </div>
+                <div class="row">
+                  <button class="btn primary" id="importBtn">⬆ Nhập từ file / dán</button>
+                  <button class="btn" id="addRecipientBtn">+ Thêm</button>
+                  <a class="btn" id="exportBtn">⬇ Xuất CSV</a>
+                  <button class="btn danger-ghost" id="deleteListBtn">Xóa danh sách</button>
+                </div>
+              </div>
+              <div class="row mt">
+                <input id="recSearch" placeholder="Tìm theo email, tên, cột khác…" class="grow">
+                <button class="btn danger-ghost sm hidden" id="deleteSelectedBtn">Xóa mục đã chọn</button>
+                <button class="btn sm hidden" id="blockSelectedBtn">Chặn mục đã chọn</button>
+              </div>
+              <div class="table-wrap mt">
+                <table class="tbl">
+                  <thead><tr><th class="w-cb"><input type="checkbox" id="recAll"></th><th>Email</th><th>Tên</th><th>Thông tin khác</th><th class="w-act"></th></tr></thead>
+                  <tbody id="recRows"></tbody>
+                </table>
+              </div>
+              <div id="recPager" class="pager"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ DANH SÁCH CHẶN ============ -->
+      <section id="tab-blocked" class="tab hidden">
+        <div class="grid-2">
+          <div class="panel">
+            <h3>Thêm email vào danh sách chặn</h3>
+            <p class="hint">Các email này sẽ <b>không bao giờ</b> được gửi, ở mọi chiến dịch. Dán email (mỗi dòng một email, hoặc phân tách tùy ý) hoặc tải file.</p>
+            <textarea id="blockInput" rows="8" placeholder="a@example.com&#10;b@example.com"></textarea>
+            <div class="row mt">
+              <button class="btn primary" id="blockAddBtn">Thêm vào danh sách chặn</button>
+              <label class="btn file-btn">Tải file…<input type="file" id="blockFile" accept=".csv,.txt,.xlsx,.xls,.ods" hidden></label>
+              <span id="blockMsg" class="small"></span>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="row-between">
+              <h3>Đang chặn <span id="blockCount" class="badge"></span></h3>
+              <input id="blockSearch" placeholder="Tìm…" class="w-auto">
+            </div>
+            <div class="table-wrap">
+              <table class="tbl">
+                <thead><tr><th>Email</th><th>Lý do</th><th>Ngày</th><th class="w-act"></th></tr></thead>
+                <tbody id="blockRows"></tbody>
+              </table>
+            </div>
+            <div id="blockPager" class="pager"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ CẤU HÌNH ============ -->
+      <section id="tab-settings" class="tab hidden">
+        <form id="settingsForm" class="grid-2">
+          <div class="panel">
+            <h3>Máy chủ SMTP</h3>
+            <label>Máy chủ (host)</label>
+            <input name="smtp_host" placeholder="mail9234.maychuemail.com" required>
+            <div class="grid-2 tight">
+              <div>
+                <label>Bảo mật</label>
+                <select name="smtp_security">
+                  <option value="ssl">SSL/TLS (cổng 465)</option>
+                  <option value="starttls">STARTTLS (cổng 587)</option>
+                  <option value="none">Không mã hóa</option>
+                </select>
+              </div>
+              <div>
+                <label>Cổng</label>
+                <input name="smtp_port" type="number" min="1" max="65535" required>
+              </div>
+            </div>
+            <label>Tài khoản email (đăng nhập SMTP)</label>
+            <input name="smtp_user" autocomplete="off" placeholder="ban@tenmien.com" required>
+            <label>Mật khẩu</label>
+            <input name="smtp_pass" type="password" autocomplete="new-password" placeholder="">
+            <p class="hint" id="passHint"></p>
+            <div class="row mt">
+              <button type="button" class="btn" id="testConnBtn">Kiểm tra kết nối</button>
+            </div>
+            <pre id="connLog" class="log hidden"></pre>
+          </div>
+          <div class="panel">
+            <h3>Người gửi</h3>
+            <label>Tên người gửi</label>
+            <input name="from_name" placeholder="Công ty ABC">
+            <label>Email người gửi (From)</label>
+            <input name="from_email" placeholder="Để trống = dùng tài khoản SMTP">
+            <label>Email nhận phản hồi (Reply-To)</label>
+            <input name="reply_to" placeholder="Không bắt buộc">
+
+            <h3 class="mt-lg">Giới hạn gửi (toàn tài khoản)</h3>
+            <div class="grid-2 tight">
+              <div>
+                <label>Tối đa email / giờ</label>
+                <input name="hourly_limit" type="number" min="0" placeholder="0 = không giới hạn">
+              </div>
+              <div>
+                <label>Tối đa email / ngày</label>
+                <input name="daily_limit" type="number" min="0" placeholder="0 = không giới hạn">
+              </div>
+            </div>
+            <p class="hint">Đặt theo giới hạn của nhà cung cấp email để tránh bị khóa tài khoản. Khi chạm giới hạn, hệ thống tự chờ rồi gửi tiếp.</p>
+
+            <h3 class="mt-lg">Hủy đăng ký</h3>
+            <label class="check"><input type="checkbox" name="unsub_enabled" value="1"> Tự thêm liên kết hủy đăng ký vào cuối email</label>
+            <label>Nội dung chân email (HTML)</label>
+            <textarea name="unsub_footer" rows="3"></textarea>
+            <label>Tên HELO (nâng cao)</label>
+            <input name="helo_name" placeholder="Mặc định: tên miền của email người gửi">
+            <div class="row mt">
+              <button class="btn primary" type="submit">Lưu cấu hình</button>
+              <span id="settingsMsg" class="small"></span>
+            </div>
+          </div>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <!-- Hộp thoại nhập danh sách -->
+  <dialog id="importDialog" class="dlg wide">
+    <form method="dialog" class="dlg-head"><h3>Nhập danh sách người nhận</h3><button class="x" aria-label="Đóng">✕</button></form>
+    <div class="dlg-body">
+      <div id="importStep1">
+        <div id="dropZone" class="drop">
+          <div>Kéo thả file vào đây hoặc <label class="link file-btn">chọn file<input type="file" id="importFile" accept=".xlsx,.xls,.xlsm,.ods,.csv,.tsv,.txt,.docx" hidden></label></div>
+          <div class="muted small">Excel (.xlsx, .xls, .ods), CSV, TXT, Word (.docx). Hệ thống tự tìm cột email, cột tên và các cột khác.</div>
+        </div>
+        <div class="muted small center mt">— hoặc dán trực tiếp —</div>
+        <textarea id="importPaste" rows="6" placeholder="Nguyễn Văn A <a@gmail.com>&#10;b@yahoo.com, Trần Thị B&#10;c@company.vn; d@company.vn"></textarea>
+        <div class="row mt"><button class="btn" id="parsePasteBtn">Phân tích nội dung đã dán</button></div>
+      </div>
+      <div id="importStep2" class="hidden">
+        <div class="row-between">
+          <div id="importSummary" class="import-summary"></div>
+          <button class="btn ghost sm" id="importBack">← Chọn file khác</button>
+        </div>
+        <div id="mappingRow" class="row mt hidden">
+          <label class="m0">Sheet</label><select id="mapSheet" class="w-auto"></select>
+          <label class="m0">Cột email</label><select id="mapEmail" class="w-auto"></select>
+          <label class="m0">Cột tên</label><select id="mapName" class="w-auto"></select>
+          <label class="check m0"><input type="checkbox" id="mapHeader"> Dòng đầu là tiêu đề</label>
+        </div>
+        <div class="table-wrap mt preview">
+          <table class="tbl"><thead id="previewHead"></thead><tbody id="previewRows"></tbody></table>
+        </div>
+        <details id="invalidBox" class="mt hidden"><summary></summary><pre id="invalidList" class="log"></pre></details>
+        <div class="row mt">
+          <label class="m0">Nếu email đã có trong danh sách:</label>
+          <select id="importMode" class="w-auto">
+            <option value="skip">Giữ nguyên (bỏ qua)</option>
+            <option value="update">Cập nhật tên &amp; thông tin</option>
+          </select>
+        </div>
+      </div>
+    </div>
+    <div class="dlg-foot">
+      <span id="importProgress" class="small"></span>
+      <button class="btn primary" id="importConfirm" disabled>Nhập vào danh sách</button>
+    </div>
+  </dialog>
+
+  <!-- Hộp thoại sửa người nhận -->
+  <dialog id="recDialog" class="dlg">
+    <form method="dialog" class="dlg-head"><h3 id="recDialogTitle">Người nhận</h3><button class="x" aria-label="Đóng">✕</button></form>
+    <form id="recForm" class="dlg-body">
+      <label>Email</label><input name="email" required>
+      <label>Họ tên</label><input name="name">
+      <label>Thông tin khác (mỗi dòng: <code>ten_truong = giá trị</code>)</label>
+      <textarea name="fields" rows="5" placeholder="cong_ty = ABC&#10;tinh = Hà Nội"></textarea>
+      <div class="dlg-foot inner"><span id="recMsg" class="err small"></span><button class="btn primary" type="submit">Lưu</button></div>
+    </form>
+  </dialog>
+
+  <!-- Hộp thoại xem trước -->
+  <dialog id="previewDialog" class="dlg wide">
+    <form method="dialog" class="dlg-head"><h3>Xem trước</h3><button class="x" aria-label="Đóng">✕</button></form>
+    <div class="dlg-body">
+      <div class="muted small" id="previewSubject"></div>
+      <iframe id="previewFrame" sandbox="" title="Xem trước email"></iframe>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast"></div>
+
+  <script src="parse.js" defer></script>
+  <script src="app.js" defer></script>
+</body>
+</html>
