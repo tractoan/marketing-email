@@ -107,7 +107,8 @@
                 <button data-cmd="justifyRight" title="Căn phải">⯈</button>
                 <span class="sep"></span>
                 <button data-cmd="link" title="Chèn liên kết">🔗</button>
-                <button data-cmd="image" title="Chèn ảnh từ URL">🖼</button>
+                <label class="tb-btn" title="Chèn ảnh từ máy tính (hoặc kéo thả / dán ảnh vào nội dung)">🖼 Ảnh<input type="file" id="imgFile" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp,image/svg+xml,image/avif" multiple hidden></label>
+                <button data-cmd="image" title="Chèn ảnh từ địa chỉ URL (ảnh đã đăng trên mạng)">🌐 Ảnh URL</button>
                 <button data-cmd="button" title="Chèn nút bấm">▭ Nút</button>
                 <button data-cmd="removeFormat" title="Xóa định dạng">⌫</button>
                 <span class="sep"></span>
@@ -119,7 +120,7 @@
               </div>
               <div id="editor" class="editor" contenteditable="true"></div>
               <textarea id="htmlSource" class="editor code hidden" spellcheck="false"></textarea>
-              <p class="hint">Biến cá nhân hóa: <code>{{name}}</code> họ tên, <code>{{ten}}</code> tên gọi, <code>{{email}}</code>, các cột khác trong file Excel (VD <code>{{cong_ty}}</code>). Giá trị mặc định: <code>{{ten|Quý khách}}</code>. Link hủy đăng ký: <code>{{unsubscribe_url}}</code> (tự thêm cuối email nếu bạn không chèn).</p>
+              <p class="hint">Biến cá nhân hóa: <code>{{name}}</code> họ tên, <code>{{ten}}</code> tên gọi, <code>{{email}}</code>, các cột khác trong file Excel (VD <code>{{cong_ty}}</code>). Giá trị mặc định: <code>{{ten|Quý khách}}</code>. Link hủy đăng ký: <code>{{unsubscribe_url}}</code> (tự thêm cuối email nếu bạn không chèn). Ảnh: bấm <b>🖼 Ảnh</b>, kéo thả hoặc dán (Ctrl+V) vào nội dung — ảnh được nhúng thẳng vào email.</p>
               <div class="row mt">
                 <button class="btn" id="previewBtn">👁 Xem trước</button>
                 <input id="testTo" placeholder="email nhận thử" class="w-auto">

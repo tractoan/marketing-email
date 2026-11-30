@@ -482,10 +482,12 @@
   const checkedIds = (name) => $$(`input[name="${name}"]:checked`).map((c) => Number(c.value));
 
   async function openCampaign(id) {
-    $('#campaignListView').classList.add('hidden');
-    $('#campaignView').classList.remove('hidden');
+    // Tải dữ liệu xong mới hiện form, tránh ghi đè những gì người dùng gõ trong lúc chờ
+    $('#campaignView').classList.add('hidden');
     await refreshLists();
     const c = await api('/api/campaigns/' + id);
+    $('#campaignListView').classList.add('hidden');
+    $('#campaignView').classList.remove('hidden');
     currentCampaign = c;
     $('#cName').value = c.name;
     $('#cSubject').value = c.subject;
@@ -657,6 +659,7 @@
   const editor = $('#editor'), source = $('#htmlSource');
   let htmlMode = false, savedRange = null;
   function setEditorHtml(html) {
+    savedRange = null;
     editor.innerHTML = html || '';
     source.value = html || '';
   }
@@ -669,7 +672,15 @@
   }
   function restoreRange() {
     editor.focus();
-    if (savedRange) { const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(savedRange); }
+    if (!savedRange || !editor.contains(savedRange.startContainer)) {
+      // Chưa đặt con trỏ: chèn vào cuối nội dung
+      savedRange = document.createRange();
+      savedRange.selectNodeContents(editor);
+      savedRange.collapse(false);
+    }
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(savedRange);
   }
   ['keyup', 'mouseup', 'input'].forEach((ev) => editor.addEventListener(ev, saveRange));
   editor.addEventListener('blur', saveRange);
@@ -751,27 +762,74 @@
   };
   renderMergeTags();
 
-  // Dán ảnh vào trình soạn thảo: nén lại cho nhẹ
+  // ------------------------------------------------------------------ Ảnh trong nội dung
+  // Ảnh được nhúng vào email (server chuyển thành ảnh đính kèm inline CID).
+  // Chỉ PNG/JPEG/GIF hiển thị ổn định trong mọi trình đọc mail => định dạng khác (WebP, SVG, BMP...) được chuyển sang PNG/JPEG.
+  // Ảnh lớn được thu nhỏ (rộng tối đa 1200px) và nén để email nhẹ, ít bị đánh dấu spam.
+  const MAX_IMG_W = 1200;
+  const readDataUrl = (blob) => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(new Error('Không đọc được file ảnh')); fr.readAsDataURL(blob); });
   async function shrinkImage(blobOrUrl) {
-    const url = typeof blobOrUrl === 'string' ? blobOrUrl : await new Promise((r) => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blobOrUrl); });
-    if (url.length < 250000) return url;
-    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
-    const scale = Math.min(1, 1200 / img.width);
+    const url = typeof blobOrUrl === 'string' ? blobOrUrl : await readDataUrl(blobOrUrl);
+    const mime = (/^data:([^;,]+)/.exec(url) || [])[1] || '';
+    if (mime === 'image/gif') return url; // giữ ảnh động
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Trình duyệt không đọc được định dạng ảnh này. Hãy dùng PNG, JPG hoặc GIF.')); i.src = url; });
+    const okType = mime === 'image/png' || mime === 'image/jpeg';
+    if (okType && url.length < 250000 && img.naturalWidth <= MAX_IMG_W) return url;
+    const scale = Math.min(1, MAX_IMG_W / (img.naturalWidth || MAX_IMG_W));
     const c = document.createElement('canvas');
-    c.width = Math.round(img.width * scale);
-    c.height = Math.round(img.height * scale);
+    c.width = Math.max(1, Math.round((img.naturalWidth || 300) * scale));
+    c.height = Math.max(1, Math.round((img.naturalHeight || 150) * scale));
     const ctx = c.getContext('2d');
-    ctx.fillStyle = '#fff';
+    if (mime !== 'image/jpeg') {
+      // Giữ nền trong suốt nếu PNG đủ nhẹ (logo, biểu tượng)
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      const png = c.toDataURL('image/png');
+      if (png.length < 300000) return png;
+    }
+    ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, c.width, c.height);
     ctx.drawImage(img, 0, 0, c.width, c.height);
-    const out = c.toDataURL('image/jpeg', 0.85);
-    return out.length < url.length ? out : url;
+    const jpg = c.toDataURL('image/jpeg', 0.85);
+    return okType && url.length <= jpg.length ? url : jpg;
   }
-  editor.addEventListener('paste', async (e) => {
-    const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith('image/'));
-    if (!file) return;
+  function checkContentSize() {
+    const mb = getEditorHtml().length / 1e6;
+    if (mb > 1.9) toast(`Nội dung email đang ~${mb.toFixed(1)} MB, vượt giới hạn 1,9 MB. Hãy xóa bớt ảnh hoặc dùng ảnh từ URL.`, 'err');
+    else if (mb > 1) toast(`Nội dung email đang ~${mb.toFixed(1)} MB. Email nặng dễ bị vào spam, nên dưới 1 MB.`, 'err');
+  }
+  async function insertImageFiles(fileList, range) {
+    const files = [...(fileList || [])].filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(f.name));
+    if (!files.length) return false;
+    if (htmlMode) { toast('Hãy tắt chế độ HTML trước khi chèn ảnh', 'err'); return true; }
+    if (range) savedRange = range;
+    for (const f of files) {
+      try {
+        const src = await shrinkImage(f);
+        exec('insertHTML', `<img src="${src}" alt="" style="max-width:100%;height:auto">`);
+      } catch (err) { fail(new Error(`${f.name}: ${err.message}`)); }
+    }
+    checkContentSize();
+    return true;
+  }
+  $('#imgFile').onchange = (e) => { insertImageFiles(e.target.files).catch(fail); e.target.value = ''; };
+  editor.addEventListener('paste', (e) => {
+    const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'));
+    if (!files.length) return;
     e.preventDefault();
-    exec('insertImage', await shrinkImage(file));
+    insertImageFiles(files).catch(fail);
+  });
+  editor.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.items || [])].some((i) => i.kind === 'file')) e.preventDefault(); });
+  editor.addEventListener('drop', (e) => {
+    const files = e.dataTransfer?.files;
+    if (!files || !files.length) return;
+    e.preventDefault();
+    let range = null;
+    if (document.caretRangeFromPoint) range = document.caretRangeFromPoint(e.clientX, e.clientY);
+    else if (document.caretPositionFromPoint) {
+      const p = document.caretPositionFromPoint(e.clientX, e.clientY);
+      if (p) { range = document.createRange(); range.setStart(p.offsetNode, p.offset); }
+    }
+    insertImageFiles(files, range && editor.contains(range.startContainer) ? range : null).catch(fail);
   });
 
   // Tải nội dung từ file Word / TXT / HTML

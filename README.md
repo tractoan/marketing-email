@@ -16,7 +16,8 @@ Công cụ gửi email marketing chạy hoàn toàn trên **Cloudflare Workers**
 | Phân tích linh hoạt | Tự tìm dòng tiêu đề (bỏ qua các dòng tiêu đề phụ phía trên), cột email, cột tên (kể cả cột "Họ" và "Tên" tách riêng), các cột khác thành biến `{{ten_cot}}`. Nhận được dạng `Tên <email>`, nhiều email trong một ô, `mailto:`, CSV phân tách bằng `,` `;` tab `|`, file mã hóa UTF‑8/UTF‑16/Windows‑1258. Tự sửa lỗi gõ (gmail.con, gmial.com…). Báo số email hợp lệ, số trùng, các dòng lỗi. Có thể tự chọn lại sheet, cột email, cột tên |
 | Lọc trùng | Trùng trong file được gộp lại. Trùng trong danh sách bị chặn bằng khóa duy nhất. Trùng giữa nhiều danh sách chỉ gửi 1 lần trong mỗi chiến dịch |
 | Bộ lọc | Bộ lọc **chỉ gửi** / **không gửi** theo tên miền, ký tự đại diện, email cụ thể, giá trị cột hoặc từ khóa. Có thể loại trừ cả một danh sách. Có **Danh sách chặn** áp dụng cho mọi chiến dịch |
-| Nội dung | Tải lên **Word (.docx)** (giữ định dạng, bảng, ảnh), **TXT**, HTML. Trình soạn thảo trực quan + sửa mã HTML, chèn biến cá nhân hóa, nút bấm, ảnh, xem trước, gửi thử |
+| Nội dung | Tải lên **Word (.docx)** (giữ định dạng, bảng, ảnh), **TXT**, HTML. Trình soạn thảo trực quan + sửa mã HTML, chèn biến cá nhân hóa, nút bấm, xem trước, gửi thử |
+| Ảnh | Chèn ảnh từ máy tính (nút **🖼 Ảnh**, chọn nhiều ảnh cùng lúc), **kéo thả** hoặc **dán (Ctrl+V)**, ảnh trong file Word, hoặc ảnh từ URL. Ảnh được nhúng thẳng vào email (inline CID) nên hiển thị trong Gmail/Outlook mà không cần máy chủ ảnh. Ảnh lớn tự thu nhỏ (rộng tối đa 1200px) và nén; WebP/SVG/BMP tự chuyển sang PNG/JPG; GIF động được giữ nguyên |
 | Gửi | Khoảng cách giữa 2 email ngẫu nhiên trong khoảng **từ… đến…** giây, khung giờ gửi (giờ VN), giới hạn email/giờ và email/ngày. Có các nút **Bắt đầu / Tạm dừng / Tiếp tục / Gửi lại từ đầu / Gửi lại email lỗi**. Nhật ký gửi cập nhật trực tiếp |
 | An toàn | Đăng nhập bằng mật khẩu quản trị. Có link hủy đăng ký và header `List-Unsubscribe` (one‑click). Email không tồn tại (lỗi 5.1.x) tự vào danh sách chặn. Hệ thống tự tạm dừng khi sai mật khẩu SMTP hoặc khi lỗi 5 lần liên tiếp |
 
@@ -120,7 +121,7 @@ Nếu cần loại trừ hàng nghìn email, hãy dùng **Danh sách loại tr�
 - Tên miền gửi cần có **SPF, DKIM, DMARC** (hỏi nhà cung cấp maychuemail.com nếu chưa có).
 - Gửi chậm (20–60 giây/email). Đặt **giới hạn/giờ và /ngày** theo quy định của nhà cung cấp để tránh bị khóa tài khoản.
 - Với tài khoản mới, bắt đầu với số lượng nhỏ (vài chục đến vài trăm email/ngày) rồi tăng dần.
-- Ảnh trong file Word được nhúng trực tiếp vào email. Để email nhẹ, nên dùng ảnh có URL công khai (nút 🖼 trên thanh công cụ).
+- Ảnh tải lên được nhúng trực tiếp vào email. Nên giữ tổng dung lượng email **dưới 1 MB** (hệ thống sẽ cảnh báo khi vượt) và đừng gửi email chỉ có ảnh mà không có chữ. Nếu cần nhiều ảnh lớn, hãy dùng ảnh đã đăng trên mạng (nút **🌐 Ảnh URL**).
 
 ## Chạy thử trên máy
 
