@@ -109,7 +109,7 @@ function extractInlineImages(html: string, domain: string): { html: string; imag
       const n = images.length + 1;
       const cid = `img${n}.${rid().slice(0, 12)}@${domain}`;
       const ext = (mime.split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/\+.*/, '');
-      images.push({ cid, mime: mime.toLowerCase(), b64: data.replace(/\s+/g, ''), filename: `image${n}.${ext}` });
+      images.push({ cid, mime: mime.toLowerCase().replace('image/jpg', 'image/jpeg'), b64: data.replace(/\s+/g, ''), filename: `image${n}.${ext}` });
       return `${pre}${q}cid:${cid}${q}`;
     },
   );
@@ -148,7 +148,7 @@ export function buildMessage(m: MailParts): string {
 
   if (images.length) {
     const rel = `rel_${rid()}`;
-    parts.push(`--${alt}`, `Content-Type: multipart/related; boundary="${rel}"`, '', `--${rel}`, ...htmlPart);
+    parts.push(`--${alt}`, `Content-Type: multipart/related; type="text/html"; boundary="${rel}"`, '', `--${rel}`, ...htmlPart);
     for (const img of images) {
       parts.push(
         `--${rel}`,

@@ -116,6 +116,14 @@ Mỗi dòng là một quy tắc. Bạn cũng có thể phân tách các quy tắ
 
 Nếu cần loại trừ hàng nghìn email, hãy dùng **Danh sách loại trừ** hoặc **Danh sách chặn**, đừng gõ vào bộ lọc.
 
+## Nội dung từ Word
+
+- **Ký tự đặc biệt**: Word thường gõ ✓ ➢ ▪ ☑ bằng font *Wingdings/Symbol*. Ký tự thật được lưu lại là "ü", "Ø", "§"..., nên người nhận không có font đó sẽ thấy sai. Hệ thống tự đổi chúng sang ký tự Unicode chuẩn ở ba chỗ: khi tải file Word lên, khi dán nội dung, và một lần nữa lúc gửi (nên chiến dịch cũ cũng được sửa).
+- **Dán từ Word (Ctrl+V)**: ảnh trong Word được lấy lại từ dữ liệu clipboard. Nếu không lấy được, ảnh bị bỏ và có cảnh báo. Khi đó hãy dùng **Tải lên Word** hoặc nút **🖼 Ảnh**.
+- **Ảnh lỗi**: ảnh trỏ tới file trên máy tính (`file:///C:/...`) hoặc có định dạng EMF/WMF/TIFF thì người nhận không xem được. Các ảnh này được tô **viền đỏ** trong trình soạn thảo, và hệ thống sẽ không cho bắt đầu gửi cho tới khi bạn xóa hoặc chèn lại chúng.
+- Gạch đầu dòng tự động của Word (danh sách) khi tải file lên sẽ thành dấu chấm tròn thông thường. Nếu muốn dùng dấu ✓, hãy gõ ký tự ✓ vào đầu dòng.
+- File `.doc` (Word 97‑2003) không được hỗ trợ. Hãy lưu lại thành `.docx`.
+
 ## Lưu ý để email không vào spam
 
 - Tên miền gửi cần có **SPF, DKIM, DMARC** (hỏi nhà cung cấp maychuemail.com nếu chưa có).
@@ -148,6 +156,9 @@ src/smtp.ts       SMTP client trên cloudflare:sockets (SSL/STARTTLS/AUTH)
 src/mime.ts       Tạo email MIME (UTF-8, quoted-printable, ảnh nhúng CID)
 src/mail.ts       Ghép nội dung, biến cá nhân hóa, chân hủy đăng ký
 src/audience.ts   Chuyển bộ lọc thành SQL (chọn người nhận, bỏ trùng, danh sách chặn)
+src/symbols.ts    Đổi ký tự font Wingdings/Symbol sang Unicode khi gửi
+public/wordfix.js Xử lý nội dung từ Word (ký tự ký hiệu, dán kèm ảnh, phát hiện ảnh lỗi)
+scripts/gen-dingbats.cjs  Sinh bảng chuyển ký tự (src/dingbats-data.ts, public/dingbats-data.js)
 src/util.ts       Mã hóa, chữ ký, chuẩn hóa email
 public/           Giao diện web (HTML/CSS/JS thuần, không cần build)
 public/parse.js   Bộ phân tích danh sách email linh hoạt (chạy trên trình duyệt)

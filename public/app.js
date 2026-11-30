@@ -2,6 +2,7 @@
 (function () {
   'use strict';
   const P = window.EmailParser;
+  const W = window.WordFix;
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => [...el.querySelectorAll(s)];
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -661,7 +662,15 @@
   function setEditorHtml(html) {
     savedRange = null;
     editor.innerHTML = html || '';
-    source.value = html || '';
+    W.fixDom(editor); // ký tự Wingdings/Symbol còn sót (VD dán từ Word trước đây) -> Unicode
+    source.value = editor.innerHTML;
+    warnBrokenImages();
+  }
+  /** Ảnh người nhận không xem được (dán từ Word dạng file:///, định dạng EMF/WMF/TIFF...): báo cho người dùng */
+  function warnBrokenImages() {
+    const n = W.brokenImages(W.parseInert(getEditorHtml())).length;
+    if (n) toast(`Nội dung có ${n} ảnh người nhận sẽ KHÔNG xem được (viền đỏ). Hãy xóa và chèn lại bằng nút "🖼 Ảnh".`, 'err');
+    return n;
   }
   function getEditorHtml() {
     return htmlMode ? source.value : editor.innerHTML;
@@ -813,10 +822,33 @@
   }
   $('#imgFile').onchange = (e) => { insertImageFiles(e.target.files).catch(fail); e.target.value = ''; };
   editor.addEventListener('paste', (e) => {
-    const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'));
-    if (!files.length) return;
-    e.preventDefault();
-    insertImageFiles(files).catch(fail);
+    const cd = e.clipboardData;
+    if (!cd || htmlMode) return;
+    const html = cd.getData('text/html');
+    const files = [...(cd.files || [])].filter((f) => f.type.startsWith('image/'));
+    const hasText = !!(html ? html.replace(/<img[^>]*>/gi, '').replace(/<[^>]+>|&nbsp;/g, '') : cd.getData('text/plain')).trim();
+    // Ảnh chụp màn hình / ảnh copy: chèn ảnh. (Word/Excel cũng gửi kèm 1 ảnh chụp vùng chọn -> bỏ qua nếu có chữ.)
+    if (files.length && !hasText) {
+      e.preventDefault();
+      insertImageFiles(files).catch(fail);
+      return;
+    }
+    if (html && W.isWordHtml(html)) {
+      e.preventDefault();
+      const range = savedRange;
+      W.cleanWordHtml(html, cd.getData('text/rtf'), shrinkImage)
+        .then((r) => {
+          savedRange = range;
+          exec('insertHTML', r.html);
+          if (r.missing) toast(`Đã dán nội dung từ Word nhưng ${r.missing} ảnh không lấy được. Hãy chèn các ảnh đó bằng nút "🖼 Ảnh" hoặc dùng "Tải lên Word".`, 'err');
+          else if (r.recovered) toast(`Đã dán nội dung từ Word kèm ${r.recovered} ảnh`);
+          checkContentSize();
+        })
+        .catch(fail);
+      return;
+    }
+    // Dán thông thường: sau khi trình duyệt dán xong, đổi ký tự font ký hiệu nếu có
+    setTimeout(() => { if (W.fixDom(editor)) setDirty(true); warnBrokenImages(); }, 0);
   });
   editor.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.items || [])].some((i) => i.kind === 'file')) e.preventDefault(); });
   editor.addEventListener('drop', (e) => {
@@ -854,10 +886,24 @@
       let html;
       if (ext === 'docx') {
         const mammoth = await P.getMammoth();
+        const BAD = 'about:blank#unsupported-image';
+        let badImages = 0;
         const res = await mammoth.convertToHtml({ arrayBuffer: await f.arrayBuffer() }, {
-          convertImage: mammoth.images.imgElement((image) => image.read('base64').then(async (b64) => ({ src: await shrinkImage(`data:${image.contentType};base64,${b64}`) }))),
+          // Chữ dùng font Wingdings/Symbol (✓ ➢ ▪ ...) -> ký tự Unicode thật
+          transformDocument: mammoth.transforms.run((run) => {
+            const font = W.fontOf(run.font);
+            if (!font) return run;
+            return Object.assign({}, run, { children: run.children.map((c) => (c.type === 'text' ? Object.assign({}, c, { value: W.mapText(font, c.value) }) : c)) });
+          }),
+          // Ảnh EMF/WMF/TIFF (trình duyệt và mail không hiển thị được) -> bỏ qua và báo
+          convertImage: mammoth.images.imgElement((image) => image.read('base64').then(async (b64) => {
+            try { return { src: await shrinkImage(`data:${image.contentType};base64,${b64}`) }; } catch { badImages++; return { src: BAD }; }
+          })),
         });
-        html = styleTables(res.value);
+        const holder = W.parseInert(res.value);
+        holder.querySelectorAll(`img[src="${BAD}"]`).forEach((x) => x.remove());
+        html = styleTables(holder.innerHTML);
+        if (badImages) setTimeout(() => toast(`${badImages} ảnh trong file Word có định dạng không hỗ trợ (EMF/WMF/TIFF…) nên đã bị bỏ qua. Hãy lưu ảnh đó thành PNG/JPG rồi chèn bằng nút "🖼 Ảnh".`, 'err'), 3200);
       } else if (ext === 'doc') {
         throw new Error('File .doc (Word 97-2003) không được hỗ trợ. Hãy mở bằng Word, chọn Lưu thành .docx rồi tải lại.');
       } else {
@@ -865,6 +911,7 @@
         if (ext === 'html' || ext === 'htm') {
           const doc = new DOMParser().parseFromString(text, 'text/html');
           doc.querySelectorAll('script, iframe, object, embed').forEach((x) => x.remove());
+          W.fixDom(doc.body);
           html = doc.body.innerHTML;
           if (!$('#cSubject').value && doc.title) $('#cSubject').value = doc.title;
         } else {
@@ -916,6 +963,7 @@
       const r = await api('/api/test-email', { method: 'POST', body: { to, campaign_id: currentCampaign.id } });
       out.className = 'small mt ' + (r.ok ? 'green-t' : 'err');
       out.textContent = r.ok ? `✓ Đã gửi thử tới ${to}. Máy chủ trả lời: ${r.response}` : '✗ ' + r.error;
+      if (r.ok && r.warning) { out.className = 'small mt err'; out.textContent += ` — ⚠ Lưu ý: ${r.warning}.`; }
     } catch (e) { out.className = 'small mt err'; out.textContent = '✗ ' + e.message; }
   };
 

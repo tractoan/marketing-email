@@ -1,6 +1,7 @@
 // Đọc cấu hình, ghép nội dung email cho từng người nhận (thay {{biến}}), gửi qua SMTP.
 import { buildMessage } from './mime';
 import { SmtpError, SmtpOptions, SmtpSecurity, sendOne } from './smtp';
+import { fixSymbolFontsHtml } from './symbols';
 import { Env, b64url, decryptText, escapeHtml, hmac, normKey } from './util';
 
 export interface Settings {
@@ -140,6 +141,30 @@ ${body}
 </div></body></html>`;
 }
 
+/** Ảnh người nhận sẽ không xem được: ảnh trỏ tới file trên máy (dán từ Word) hoặc định dạng mail không hỗ trợ */
+export function imageProblems(html: string): string[] {
+  let local = 0;
+  let empty = 0;
+  const bad = new Map<string, number>();
+  for (const m of html.matchAll(/<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
+    const src = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+    if (!src) empty++;
+    else if (!/^(https?:|data:|cid:|\/\/)/i.test(src)) local++; // file:///C:/..., blob:, đường dẫn tương đối...
+    else {
+      const d = /^data:([^;,]+)/i.exec(src);
+      if (d && !/^image\/(png|jpe?g|gif)$/i.test(d[1])) {
+        const t = d[1].replace(/^image\/(x-)?/i, '').toUpperCase();
+        bad.set(t, (bad.get(t) ?? 0) + 1);
+      }
+    }
+  }
+  const out: string[] = [];
+  if (local) out.push(`${local} ảnh đang trỏ tới file trên máy tính của bạn hoặc đường dẫn không hợp lệ (thường do dán từ Word), người nhận sẽ không thấy`);
+  if (empty) out.push(`${empty} ảnh không có nguồn`);
+  for (const [t, n] of bad) out.push(`${n} ảnh định dạng ${t} không hiển thị được trong email`);
+  return out;
+}
+
 export async function unsubscribeUrl(env: Env, s: Settings, email: string): Promise<string> {
   const base = (s.public_url || '').replace(/\/+$/, '');
   const e = b64url(new TextEncoder().encode(email));
@@ -156,7 +181,7 @@ export async function composeEmail(env: Env, s: Settings, c: CampaignContent, r:
   const vars = recipientVars(r);
   const unsubOn = s.unsub_enabled !== '0' && !!s.public_url;
   vars.unsubscribe_url = unsubOn ? await unsubscribeUrl(env, s, r.email) : '#';
-  let body = c.html;
+  let body = fixSymbolFontsHtml(c.html);
   if (unsubOn && !/unsubscribe_url/i.test(body) && (s.unsub_footer || '').trim()) {
     body += `\n<p style="margin-top:32px;padding-top:12px;border-top:1px solid #eeeeee;font-size:12px;color:#888888;text-align:center">${s.unsub_footer}</p>`;
   }

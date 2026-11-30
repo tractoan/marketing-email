@@ -160,6 +160,10 @@ textarea { resize: vertical; }
 .editor { min-height: 360px; max-height: 70vh; overflow: auto; border: 1px solid var(--border); border-radius: 0 0 8px 8px; padding: 14px 16px; background: #fff; color: #222; font-family: Arial, Helvetica, sans-serif; font-size: 15px; line-height: 1.6; }
 .editor:focus { outline: 2px solid color-mix(in srgb, var(--primary) 35%, transparent); }
 .editor img { max-width: 100%; height: auto; }
+/* Ảnh người nhận sẽ không xem được */
+.editor img:not([src]), .editor img[src=""], .editor img[src^="file:"], .editor img[src^="blob:"],
+.editor img[src^="data:image/x-"], .editor img[src^="data:image/tiff"], .editor img[src^="data:image/bmp"],
+.editor img[src^="data:image/webp"], .editor img[src^="data:image/svg"] { outline: 3px dashed #d93025; min-width: 40px; min-height: 30px; }
 .editor table { border-collapse: collapse; }
 .editor td, .editor th { border: 1px solid #ccc; padding: 4px 8px; }
 .editor.code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; white-space: pre-wrap; background: var(--code); color: var(--text); }

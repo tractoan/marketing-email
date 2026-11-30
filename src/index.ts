@@ -1,6 +1,6 @@
 // Worker chính: API cho giao diện web + trang hủy đăng ký.
 import { countSql, enqueueSql } from './audience';
-import { DEFAULT_SETTINGS, deliver, loadSettings, Settings, smtpOptions } from './mail';
+import { DEFAULT_SETTINGS, deliver, imageProblems, loadSettings, Settings, smtpOptions } from './mail';
 import { SmtpError, testConnection } from './smtp';
 import {
   Env,
@@ -197,9 +197,10 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
       name: string;
       fields: string;
     }>()) ?? { email: to, name: 'Nguyễn Văn A', fields: '{}' };
+    const imgWarn = imageProblems(html);
     try {
       const res = await deliver(env, s, { subject: '[TEST] ' + subject, html }, r);
-      return json({ ok: true, response: res });
+      return json({ ok: true, response: res, warning: imgWarn.length ? imgWarn.join('; ') : undefined });
     } catch (e) {
       return json({ ok: false, error: errMsg(e) });
     }
@@ -521,6 +522,8 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     if (!String(c.subject || '').trim()) problems.push('chưa có tiêu đề email');
     if (!String(c.html || '').replace(/<[^>]*>/g, '').trim() && !/<img/i.test(String(c.html))) problems.push('chưa có nội dung email');
     if (idsJson(JSON.parse(String(c.list_ids || '[]'))) === '[]') problems.push('chưa chọn danh sách người nhận');
+    const imgs = imageProblems(String(c.html || ''));
+    if (imgs.length) problems.push(imgs.join('; ') + ' — hãy xóa các ảnh này và chèn lại bằng nút "🖼 Ảnh"');
     if (problems.length) throw new HttpError(400, 'Không thể bắt đầu: ' + problems.join('; '));
 
     const spec = c as unknown as Parameters<typeof enqueueSql>[1];
