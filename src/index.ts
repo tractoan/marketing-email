@@ -1,7 +1,8 @@
 // Worker chính: API cho giao diện web + trang hủy đăng ký.
-import { countSql, enqueueSql } from './audience';
+import { countSql, syncQueueSql } from './audience';
 import { DEFAULT_SETTINGS, deliver, imageProblems, loadSettings, Settings, smtpOptions } from './mail';
 import { SmtpError, testConnection } from './smtp';
+import { countStats, statsOf } from './stats';
 import {
   Env,
   HttpError,
@@ -87,18 +88,10 @@ async function getCampaign(db: D1Database, id: number) {
   return c;
 }
 
-async function campaignStats(db: D1Database, id: number) {
-  const { results } = await db
-    .prepare('SELECT status, COUNT(*) AS n FROM sends WHERE campaign_id = ? GROUP BY status')
-    .bind(id)
-    .all<{ status: string; n: number }>();
-  const st = { total: 0, pending: 0, sent: 0, failed: 0, skipped: 0 } as Record<string, number>;
-  for (const r of results) {
-    st[r.status] = r.n;
-    st.total += r.n;
-  }
-  return st;
-}
+// Trạng thái chiến dịch cho trang web tự làm mới: không kèm nội dung email (có thể tới ~2MB vì có ảnh)
+const CAMPAIGN_STATUS_COLS =
+  'id, status, next_send_at, last_error, started_at, finished_at, delay_min, delay_max, n_total, n_pending, n_sent, n_failed, n_skipped';
+
 
 async function saveSetting(db: D1Database, key: string, value: string) {
   await db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind(key, value).run();
@@ -209,7 +202,7 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
   // ---------- Lists
   if (path === '/api/lists' && method === 'GET') {
     const { results } = await db
-      .prepare('SELECT l.id, l.name, l.created_at, (SELECT COUNT(*) FROM recipients r WHERE r.list_id = l.id) AS count FROM lists l ORDER BY l.id DESC')
+      .prepare('SELECT id, name, created_at, n AS count FROM lists ORDER BY id DESC')
       .all();
     return json(results);
   }
@@ -244,7 +237,10 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
         const p = '%' + q.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
         args.push(p.toLowerCase(), p, p);
       }
-      const total = await db.prepare(`SELECT COUNT(*) AS n FROM recipients r WHERE ${where}`).bind(...args).first<{ n: number }>();
+      // Không tìm kiếm: lấy số người nhận đã lưu sẵn thay vì đếm lại cả danh sách
+      const total = q
+        ? await db.prepare(`SELECT COUNT(*) AS n FROM recipients r WHERE ${where}`).bind(...args).first<{ n: number }>()
+        : await db.prepare('SELECT n FROM lists WHERE id = ?').bind(id).first<{ n: number }>();
       const { results } = await db
         .prepare(
           `SELECT r.id, r.email, r.name, r.fields, r.created_at, EXISTS(SELECT 1 FROM suppressions s WHERE s.email = r.email) AS blocked
@@ -263,10 +259,11 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
         .bind(id, email, str(b.name, 200).trim(), cleanFields(b.fields), Date.now())
         .run();
       if (!r.meta.changes) throw new HttpError(409, 'Email này đã có trong danh sách');
+      await db.prepare('UPDATE lists SET n = n + 1 WHERE id = ?').bind(id).run();
       return json({ ok: true });
     }
     if (method === 'DELETE') {
-      await db.prepare('DELETE FROM recipients WHERE list_id = ?').bind(id).run();
+      await db.batch([db.prepare('DELETE FROM recipients WHERE list_id = ?').bind(id), db.prepare('UPDATE lists SET n = 0 WHERE id = ?').bind(id)]);
       return json({ ok: true });
     }
   }
@@ -289,10 +286,24 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
       seen.add(email);
       valid.push([email, str(r.name, 200).trim(), cleanFields(r.fields)]);
     }
-    const before = (await db.prepare('SELECT COUNT(*) AS n FROM recipients WHERE list_id = ?').bind(id).first<{ n: number }>())!.n;
+    // Đếm những email đã có (tra chỉ mục, chỉ đọc đúng các email này) thay vì đếm cả danh sách trước và sau khi nhập
+    const lookups: D1PreparedStatement[] = [];
+    for (let i = 0; i < valid.length; i += 90) {
+      const c = valid.slice(i, i + 90);
+      lookups.push(
+        db.prepare(`SELECT COUNT(*) AS n FROM recipients WHERE list_id = ? AND email IN (${c.map(() => '?').join(',')})`).bind(id, ...c.map((v) => v[0])),
+      );
+    }
+    let existing = 0;
+    for (let i = 0; i < lookups.length; i += 50) {
+      for (const r of await db.batch<{ n: number }>(lookups.slice(i, i + 50))) existing += r.results[0]?.n ?? 0;
+    }
     const now = Date.now();
+    // Chế độ cập nhật: chỉ ghi khi tên/dữ liệu thực sự thay đổi (mỗi dòng ghi đều tính vào hạn mức)
+    const newName = "CASE WHEN excluded.name <> '' THEN excluded.name ELSE recipients.name END";
+    const newFields = 'json_patch(recipients.fields, excluded.fields)';
     const conflict = update
-      ? "DO UPDATE SET name = CASE WHEN excluded.name <> '' THEN excluded.name ELSE recipients.name END, fields = json_patch(recipients.fields, excluded.fields)"
+      ? `DO UPDATE SET name = ${newName}, fields = ${newFields} WHERE ${newName} IS NOT recipients.name OR ${newFields} IS NOT recipients.fields`
       : 'DO NOTHING';
     const stmts: D1PreparedStatement[] = [];
     for (let i = 0; i < valid.length; i += 15) {
@@ -305,10 +316,19 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
           .bind(...chunk.flatMap(([e, n, f]) => [id, e, n, f, now])),
       );
     }
-    for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
-    const after = (await db.prepare('SELECT COUNT(*) AS n FROM recipients WHERE list_id = ?').bind(id).first<{ n: number }>())!.n;
-    const inserted = after - before;
-    return json({ inserted, existing: valid.length - inserted, duplicates: rows.length - invalid - valid.length, invalid, updated: update ? valid.length - inserted : 0 });
+    let changes = 0;
+    for (let i = 0; i < stmts.length; i += 50) {
+      for (const r of await db.batch(stmts.slice(i, i + 50))) changes += r.meta.changes ?? 0;
+    }
+    const inserted = Math.max(0, valid.length - existing);
+    if (inserted) await db.prepare('UPDATE lists SET n = n + ? WHERE id = ?').bind(inserted, id).run();
+    return json({
+      inserted,
+      existing: valid.length - inserted,
+      duplicates: rows.length - invalid - valid.length,
+      invalid,
+      updated: update ? Math.max(0, changes - inserted) : 0,
+    });
   }
   if ((m = /^\/api\/lists\/(\d+)\/export$/.exec(path)) && method === 'GET') {
     const id = int(m[1]);
@@ -356,10 +376,15 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     const stmts = [];
     for (let i = 0; i < ids.length; i += 90) {
       const c = ids.slice(i, i + 90);
-      stmts.push(db.prepare(`DELETE FROM recipients WHERE id IN (${c.map(() => '?').join(',')})`).bind(...c));
+      stmts.push(db.prepare(`DELETE FROM recipients WHERE id IN (${c.map(() => '?').join(',')}) RETURNING list_id`).bind(...c));
     }
-    if (stmts.length) await db.batch(stmts);
-    return json({ ok: true, deleted: ids.length });
+    // Trừ số người nhận của từng danh sách theo đúng số dòng đã xóa
+    const removed = new Map<number, number>();
+    if (stmts.length) {
+      for (const r of await db.batch<{ list_id: number }>(stmts)) for (const x of r.results) removed.set(x.list_id, (removed.get(x.list_id) ?? 0) + 1);
+    }
+    if (removed.size) await db.batch([...removed].map(([lid, n]) => db.prepare('UPDATE lists SET n = MAX(0, n - ?) WHERE id = ?').bind(n, lid)));
+    return json({ ok: true, deleted: [...removed.values()].reduce((a, b) => a + b, 0) });
   }
 
   // ---------- Suppressions (danh sách chặn)
@@ -419,12 +444,9 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
   if (path === '/api/campaigns' && method === 'GET') {
     const { results } = await db
       .prepare(
-        `SELECT c.id, c.name, c.subject, c.status, c.created_at, c.updated_at, c.next_send_at, c.last_error, c.started_at, c.finished_at,
-          (SELECT COUNT(*) FROM sends s WHERE s.campaign_id = c.id) AS total,
-          (SELECT COUNT(*) FROM sends s WHERE s.campaign_id = c.id AND s.status = 'sent') AS sent,
-          (SELECT COUNT(*) FROM sends s WHERE s.campaign_id = c.id AND s.status = 'failed') AS failed,
-          (SELECT COUNT(*) FROM sends s WHERE s.campaign_id = c.id AND s.status = 'pending') AS pending
-         FROM campaigns c ORDER BY c.id DESC`,
+        `SELECT id, name, subject, status, created_at, updated_at, next_send_at, last_error, started_at, finished_at,
+          n_total AS total, n_sent AS sent, n_failed AS failed, n_pending AS pending
+         FROM campaigns ORDER BY id DESC`,
       )
       .all();
     return json(results);
@@ -461,7 +483,7 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     const id = int(m[1]);
     if (method === 'GET') {
       const c = await getCampaign(db, id);
-      return json({ ...c, stats: await campaignStats(db, id) });
+      return json({ ...c, stats: statsOf(c) });
     }
     if (method === 'PUT') {
       await getCampaign(db, id);
@@ -510,8 +532,15 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
 
     if (action === 'pause') {
       await st.stop();
-      await db.prepare("UPDATE campaigns SET status = 'paused', next_send_at = NULL, updated_at = ? WHERE id = ?").bind(now, id).run();
-      return json({ ok: true, stats: await campaignStats(db, id) });
+      // Đếm lại bộ đếm khi tạm dừng (phòng sai lệch), gộp vào cùng câu lệnh cập nhật trạng thái
+      const stats = await countStats(db, id);
+      await db
+        .prepare(
+          "UPDATE campaigns SET status = 'paused', next_send_at = NULL, updated_at = ?, n_total = ?, n_pending = ?, n_sent = ?, n_failed = ?, n_skipped = ? WHERE id = ?",
+        )
+        .bind(now, stats.total, stats.pending, stats.sent, stats.failed, stats.skipped, id)
+        .run();
+      return json({ ok: true, stats });
     }
 
     // Kiểm tra trước khi chạy
@@ -526,22 +555,24 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     if (imgs.length) problems.push(imgs.join('; ') + ' — hãy xóa các ảnh này và chèn lại bằng nút "🖼 Ảnh"');
     if (problems.length) throw new HttpError(400, 'Không thể bắt đầu: ' + problems.join('; '));
 
-    const spec = c as unknown as Parameters<typeof enqueueSql>[1];
+    const spec = c as unknown as Parameters<typeof syncQueueSql>[1];
     await st.stop();
-    if (action === 'restart') {
-      // Gửi lại từ đầu: xóa toàn bộ hàng đợi rồi tạo lại theo danh sách + bộ lọc hiện tại
-      await db.batch([db.prepare('DELETE FROM sends WHERE campaign_id = ?').bind(id), db.prepare(enqueueSql(id, spec))]);
-    } else if (action === 'retry-failed') {
-      await db.prepare("UPDATE sends SET status = 'pending', attempts = 0, error = NULL WHERE campaign_id = ? AND status = 'failed'").bind(id).run();
+    // Chỉ ghi những dòng thực sự thay đổi (không xóa rồi tạo lại cả hàng đợi: mỗi người nhận tạo lại tốn ~5 dòng ghi)
+    const reset = (where: string) =>
+      db.prepare(`UPDATE sends SET status = 'pending', attempts = 0, error = NULL, sent_at = NULL WHERE campaign_id = ? AND ${where}`).bind(id);
+    if (action === 'retry-failed') {
+      await reset("status = 'failed'").run();
     } else {
-      // Bắt đầu / tiếp tục: đồng bộ hàng đợi chờ gửi với danh sách + bộ lọc hiện tại, giữ nguyên các email đã gửi
-      await db.batch([db.prepare("DELETE FROM sends WHERE campaign_id = ? AND status = 'pending'").bind(id), db.prepare(enqueueSql(id, spec))]);
+      // restart = đưa mọi email về "chờ gửi" rồi đồng bộ; start/tiếp tục = đồng bộ, giữ nguyên các email đã gửi
+      const stmts = syncQueueSql(id, spec).map((sql) => db.prepare(sql));
+      await db.batch(action === 'restart' ? [reset("status <> 'pending'"), ...stmts] : stmts);
     }
-    const stats = await campaignStats(db, id);
+    const stats = await countStats(db, id);
+    const counters = [stats.total, stats.pending, stats.sent, stats.failed, stats.skipped];
     if (stats.pending === 0) {
       await db
-        .prepare("UPDATE campaigns SET status = ?, next_send_at = NULL, updated_at = ? WHERE id = ?")
-        .bind(stats.total ? 'completed' : 'draft', now, id)
+        .prepare('UPDATE campaigns SET status = ?, next_send_at = NULL, updated_at = ?, n_total = ?, n_pending = ?, n_sent = ?, n_failed = ?, n_skipped = ? WHERE id = ?')
+        .bind(stats.total ? 'completed' : 'draft', now, ...counters, id)
         .run();
       return json({
         ok: false,
@@ -549,39 +580,94 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
         stats,
       });
     }
-    await saveSetting(db, 'public_url', url.origin);
+    if (s.public_url !== url.origin) await saveSetting(db, 'public_url', url.origin);
     await db
       .prepare(
-        "UPDATE campaigns SET status = 'running', last_error = NULL, started_at = COALESCE(started_at, ?), finished_at = NULL, next_send_at = ?, updated_at = ? WHERE id = ?",
+        `UPDATE campaigns SET status = 'running', last_error = NULL, started_at = COALESCE(started_at, ?), finished_at = NULL, next_send_at = ?, updated_at = ?,
+           n_total = ?, n_pending = ?, n_sent = ?, n_failed = ?, n_skipped = ? WHERE id = ?`,
       )
-      .bind(now, now, now, id)
+      .bind(now, now, now, ...counters, id)
       .run();
     await st.start(id);
     return json({ ok: true, stats });
+  }
+  if ((m = /^\/api\/campaigns\/(\d+)\/status$/.exec(path)) && method === 'GET') {
+    // Dành cho trang web tự làm mới: 1 dòng, không kèm nội dung email
+    const c = await db.prepare(`SELECT ${CAMPAIGN_STATUS_COLS} FROM campaigns WHERE id = ?`).bind(int(m[1])).first<Record<string, unknown>>();
+    if (!c) throw new HttpError(404, 'Không tìm thấy chiến dịch');
+    return json({ ...c, stats: statsOf(c) });
   }
   if ((m = /^\/api\/campaigns\/(\d+)\/sends$/.exec(path)) && method === 'GET') {
     const id = int(m[1]);
     const status = str(url.searchParams.get('status'), 20);
     const q = str(url.searchParams.get('q'), 200).trim().toLowerCase();
     const page = Math.max(1, int(url.searchParams.get('page'), 1));
-    let where = 'campaign_id = ?';
-    const args: unknown[] = [id];
-    if (['pending', 'sent', 'failed', 'skipped'].includes(status)) {
-      where += ' AND status = ?';
-      args.push(status);
-    }
+    const SIZE = 50;
+    const off = (page - 1) * SIZE;
+    const c = await db.prepare(`SELECT ${CAMPAIGN_STATUS_COLS} FROM campaigns WHERE id = ?`).bind(id).first<Record<string, unknown>>();
+    if (!c) throw new HttpError(404, 'Không tìm thấy chiến dịch');
+    const stats = statsOf(c);
+    const COLS = 'id, email, name, status, attempts, error, sent_at';
+    const byStatus = ['pending', 'sent', 'failed', 'skipped'].includes(status) ? (status as keyof typeof stats) : null;
+    const all = async <T = Record<string, unknown>>(sql: string, ...args: unknown[]) => (await db.prepare(sql).bind(...args).all<T>()).results;
+    let total: number;
+    let rows: Record<string, unknown>[];
+    // Mọi truy vấn dưới đây đi theo chỉ mục: chỉ đọc khoảng (vị trí trang + 50) dòng, không đọc cả nhật ký.
+    // Riêng tìm kiếm theo email/tên phải duyệt cả nhật ký của chiến dịch (chỉ khi người dùng tìm).
     if (q) {
+      let where = 'campaign_id = ?';
+      const args: unknown[] = [id];
+      if (byStatus) {
+        where += ' AND status = ?';
+        args.push(byStatus);
+      }
       where += " AND (email LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\')";
-      const p = '%' + q.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
+      const p = '%' + q.replace(/[\\%_]/g, (ch) => '\\' + ch) + '%';
       args.push(p, p);
+      total = (await db.prepare(`SELECT COUNT(*) AS n FROM sends WHERE ${where}`).bind(...args).first<{ n: number }>())?.n ?? 0;
+      rows = await all(`SELECT ${COLS} FROM sends WHERE ${where} ORDER BY sent_at IS NULL, sent_at DESC, id LIMIT ? OFFSET ?`, ...args, SIZE, off);
+    } else if (byStatus === 'pending') {
+      total = stats.pending;
+      rows = await all(`SELECT ${COLS} FROM sends WHERE campaign_id = ? AND status = 'pending' ORDER BY id LIMIT ? OFFSET ?`, id, SIZE, off);
+    } else if (byStatus === 'sent') {
+      total = stats.sent;
+      rows = await all(
+        `SELECT ${COLS} FROM sends INDEXED BY idx_sends_done WHERE campaign_id = ? AND sent_at IS NOT NULL AND status = 'sent' ORDER BY sent_at DESC, id DESC LIMIT ? OFFSET ?`,
+        id,
+        SIZE,
+        off,
+      );
+    } else if (byStatus) {
+      // lỗi / bỏ qua: thường ít, đọc hết nhóm đó rồi sắp xếp
+      total = stats[byStatus];
+      rows = await all(
+        `SELECT ${COLS} FROM sends INDEXED BY idx_sends_campaign WHERE campaign_id = ? AND status = ? ORDER BY sent_at DESC, id DESC LIMIT ? OFFSET ?`,
+        id,
+        byStatus,
+        SIZE,
+        off,
+      );
+    } else {
+      // Tất cả: email đã xử lý (mới nhất trước), sau đó email chờ gửi (theo thứ tự hàng đợi)
+      total = stats.total;
+      rows = await all(
+        `SELECT ${COLS} FROM sends INDEXED BY idx_sends_done WHERE campaign_id = ? AND sent_at IS NOT NULL ORDER BY sent_at DESC, id DESC LIMIT ? OFFSET ?`,
+        id,
+        SIZE,
+        off,
+      );
+      if (rows.length < SIZE) {
+        let pendingOff = 0;
+        if (!rows.length && off > 0) {
+          const done = await db.prepare('SELECT COUNT(*) AS n FROM sends WHERE campaign_id = ? AND sent_at IS NOT NULL').bind(id).first<{ n: number }>();
+          pendingOff = Math.max(0, off - (done?.n ?? 0));
+        }
+        rows = rows.concat(
+          await all(`SELECT ${COLS} FROM sends WHERE campaign_id = ? AND status = 'pending' ORDER BY id LIMIT ? OFFSET ?`, id, SIZE - rows.length, pendingOff),
+        );
+      }
     }
-    const total = await db.prepare(`SELECT COUNT(*) AS n FROM sends WHERE ${where}`).bind(...args).first<{ n: number }>();
-    const order = status === 'pending' ? 'id' : 'COALESCE(sent_at, 0) DESC, id';
-    const { results } = await db
-      .prepare(`SELECT id, email, name, status, attempts, error, sent_at FROM sends WHERE ${where} ORDER BY ${order} LIMIT 50 OFFSET ?`)
-      .bind(...args, (page - 1) * 50)
-      .all();
-    return json({ total: total?.n ?? 0, page, size: 50, rows: results, stats: await campaignStats(db, id) });
+    return json({ total, page, size: SIZE, rows, stats, status: c.status });
   }
 
   throw new HttpError(404, 'Không tìm thấy API');
@@ -612,13 +698,22 @@ async function unsubscribe(req: Request, env: Env, url: URL): Promise<Response> 
   if (!email || !t || !expected || !safeEqual(t, expected)) return page('Liên kết không hợp lệ', '<p>Liên kết hủy đăng ký không hợp lệ hoặc đã hỏng.</p>', 400);
   if (req.method === 'POST') {
     const now = Date.now();
-    await env.DB.batch([
-      env.DB.prepare("INSERT INTO suppressions (email, reason, created_at) VALUES (?, 'unsubscribe', ?) ON CONFLICT(email) DO UPDATE SET reason = 'unsubscribe'").bind(
-        email,
-        now,
-      ),
-      env.DB.prepare("UPDATE sends SET status = 'skipped', error = 'Đã hủy đăng ký', sent_at = ? WHERE email = ? AND status = 'pending'").bind(now, email),
+    const db = env.DB;
+    const [, skipped] = await db.batch<{ campaign_id: number }>([
+      db.prepare("INSERT INTO suppressions (email, reason, created_at) VALUES (?, 'unsubscribe', ?) ON CONFLICT(email) DO UPDATE SET reason = 'unsubscribe'").bind(email, now),
+      // Chỉ xét các chiến dịch còn email chờ gửi => tra chỉ mục (campaign_id, email), không quét cả bảng sends
+      db
+        .prepare(
+          `UPDATE sends SET status = 'skipped', error = 'Đã hủy đăng ký', sent_at = ?
+            WHERE campaign_id IN (SELECT id FROM campaigns WHERE n_pending > 0) AND email = ? AND status = 'pending'
+            RETURNING campaign_id`,
+        )
+        .bind(now, email),
     ]);
+    const cids = skipped.results.map((r) => r.campaign_id);
+    if (cids.length) {
+      await db.batch(cids.map((cid) => db.prepare('UPDATE campaigns SET n_pending = MAX(0, n_pending - 1), n_skipped = n_skipped + 1 WHERE id = ?').bind(cid)));
+    }
     return page('Đã hủy đăng ký', `<p>Email <b>${escapeHtml(email)}</b> sẽ không nhận thêm thư từ chúng tôi nữa.</p>`);
   }
   return page(
@@ -639,7 +734,14 @@ export default {
       if (e instanceof HttpError) return json({ error: e.message }, e.status);
       if (e instanceof SmtpError) return json({ error: e.message }, 400);
       console.error(e);
-      return json({ error: 'Lỗi máy chủ: ' + errMsg(e) }, 500);
+      const msg = errMsg(e);
+      if (/no such (column|index|table)/i.test(msg)) {
+        return json({ error: 'Database chưa được nâng cấp cho phiên bản mới. Hãy chạy "npm run db:migrate" rồi tải lại trang. (' + msg + ')' }, 500);
+      }
+      if (/limit|exceeded|quota/i.test(msg)) {
+        return json({ error: 'Có thể đã hết hạn mức D1 trong ngày của Cloudflare (tính lại lúc 7h sáng giờ Việt Nam). Chi tiết: ' + msg }, 500);
+      }
+      return json({ error: 'Lỗi máy chủ: ' + msg }, 500);
     }
   },
 } satisfies ExportedHandler<Env>;

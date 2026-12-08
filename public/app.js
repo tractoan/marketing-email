@@ -72,6 +72,9 @@
   async function refreshLists() { lists = await api('/api/lists'); return lists; }
 
   let stopPolling = null;
+  // Trang tự làm mới không chạy khi tab bị ẩn; quay lại tab thì làm mới ngay
+  let onVisible = null;
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && onVisible) onVisible(); });
   async function route() {
     if (dirty && currentCampaign && !location.hash.startsWith('#campaigns/' + currentCampaign.id)) {
       if (!confirm('Chiến dịch có thay đổi chưa lưu. Rời trang?')) { history.replaceState(null, '', '#campaigns/' + currentCampaign.id); return; }
@@ -464,16 +467,24 @@
       }).join('') || '<div class="empty">Chưa có chiến dịch nào. Bấm "+ Tạo chiến dịch" để bắt đầu.</div>';
       return cs.some((c) => c.status === 'running');
     };
-    await render();
-    const t = setInterval(() => render().catch(() => {}), 5000);
-    stopPolling = () => clearInterval(t);
+    // Có chiến dịch đang chạy: làm mới mỗi 5 giây; không có: mỗi phút. Tab ẩn: không gọi máy chủ.
+    let timer = null, running = await render();
+    const loop = async () => {
+      clearTimeout(timer);
+      if (!document.hidden) { try { running = await render(); } catch { /* bỏ qua */ } }
+      if (stopPolling === stop) timer = setTimeout(loop, running ? 5000 : 60000);
+    };
+    const stop = () => { clearTimeout(timer); onVisible = null; };
+    stopPolling = stop;
+    onVisible = loop;
+    timer = setTimeout(loop, running ? 5000 : 60000);
   }
   $('#newCampaignBtn').onclick = async () => {
     try { const r = await api('/api/campaigns', { method: 'POST', body: { name: 'Chiến dịch ' + new Date().toLocaleDateString('vi-VN') } }); location.hash = '#campaigns/' + r.id; } catch (e) { fail(e); }
   };
   $('#backToCampaigns').onclick = () => (location.hash = '#campaigns');
 
-  let currentCampaign = null, dirty = false, sendPage = 1, fieldKeys = [];
+  let currentCampaign = null, dirty = false, sendPage = 1, fieldKeys = [], savedForm = '';
   for (const sel of ['#cWinStart', '#cWinEnd']) $(sel).innerHTML = Array.from({ length: 25 }, (_, h) => `<option value="${h}">${String(h).padStart(2, '0')}:00</option>`).join('');
 
   function checklist(el, selected, name) {
@@ -508,13 +519,15 @@
     $('#sendFilter').value = '';
     $('#sendSearch').value = '';
     setDirty(false);
+    savedForm = JSON.stringify(campaignForm());
     renderCampaignStatus(c);
     speedHint();
     loadFieldKeys();
     await loadSends(1);
-    const t = setInterval(pollCampaign, 4000);
+    schedulePoll(nextPollDelay());
     const t2 = setInterval(tickCountdown, 1000);
-    stopPolling = () => { clearInterval(t); clearInterval(t2); };
+    onVisible = () => pollCampaign();
+    stopPolling = () => { clearTimeout(pollTimer); clearInterval(t2); onVisible = null; };
   }
 
   function campaignForm() {
@@ -541,6 +554,7 @@
     const body = campaignForm();
     if (body.delay_max < body.delay_min) { body.delay_max = body.delay_min; $('#cDelayMax').value = body.delay_min; }
     await api('/api/campaigns/' + currentCampaign.id, { method: 'PUT', body });
+    savedForm = JSON.stringify(campaignForm());
     setDirty(false);
     if (!quiet) toast('Đã lưu chiến dịch');
   }
@@ -608,26 +622,42 @@
     else if (c.status === 'paused') el.textContent = 'Đã tạm dừng. Bấm "Tiếp tục" để gửi tiếp từ chỗ đã dừng.';
     else el.textContent = 'Chưa bắt đầu.';
   }
-  async function pollCampaign() {
-    if (!currentCampaign || document.hidden) return;
+  // Hỏi máy chủ vừa đủ: ngay sau giờ gửi email kế tiếp, thay vì 4 giây/lần
+  let pollTimer = null;
+  function schedulePoll(ms) { clearTimeout(pollTimer); pollTimer = setTimeout(pollCampaign, ms); }
+  function nextPollDelay() {
+    const c = currentCampaign;
+    if (!c || c.status !== 'running') return 30000;
+    if (!c.next_send_at) return 5000;
+    return Math.min(30000, Math.max(2500, c.next_send_at - Date.now() + 2000));
+  }
+  async function pollCampaign(opts) {
+    if (!currentCampaign) return;
+    clearTimeout(pollTimer);
+    if (document.hidden) return; // quay lại tab sẽ tự làm mới (onVisible)
+    const id = currentCampaign.id;
     try {
-      const c = await api('/api/campaigns/' + currentCampaign.id);
+      const c = await api(`/api/campaigns/${id}/status`);
+      if (!currentCampaign || currentCampaign.id !== id) return;
       const prev = currentCampaign.stats || {};
       renderCampaignStatus({ status: c.status, stats: c.stats, next_send_at: c.next_send_at, last_error: c.last_error, finished_at: c.finished_at, delay_min: c.delay_min, delay_max: c.delay_max });
       const changed = ['sent', 'failed', 'skipped', 'pending'].some((k) => prev[k] !== c.stats[k]);
-      if (changed && document.activeElement !== $('#sendSearch')) loadSends(sendPage).catch(() => {});
+      // Đang tìm kiếm trong nhật ký thì không tự tải lại (tìm kiếm phải duyệt cả nhật ký)
+      if (opts && opts.reloadLog) await loadSends(1).catch(() => {});
+      else if (changed && !$('#sendSearch').value.trim()) await loadSends(sendPage).catch(() => {});
     } catch { /* bỏ qua */ }
+    if (currentCampaign && currentCampaign.id === id) schedulePoll(nextPollDelay());
   }
 
   async function action(name, confirmMsg) {
     if (confirmMsg && !confirm(confirmMsg)) return;
     try {
-      await saveCampaign(true);
+      // Chỉ lưu khi nội dung có thay đổi (mỗi lần lưu là một lần ghi database)
+      if (dirty || JSON.stringify(campaignForm()) !== savedForm) await saveCampaign(true);
       const r = await api(`/api/campaigns/${currentCampaign.id}/${name}`, { method: 'POST' });
       if (r.ok === false) toast(r.message, 'err');
       else toast({ start: 'Đã bắt đầu gửi', pause: 'Đã tạm dừng', restart: 'Đã bắt đầu gửi lại từ đầu', 'retry-failed': 'Đang gửi lại các email lỗi' }[name]);
-      await pollCampaign();
-      await loadSends(1);
+      await pollCampaign({ reloadLog: true });
     } catch (e) { fail(e); }
   }
   $('#cStart').onclick = () => action('start');

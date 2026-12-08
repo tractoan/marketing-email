@@ -77,6 +77,24 @@ Wrangler sẽ in ra địa chỉ dạng `https://email-marketing.<tên-bạn>.wo
 
 > ⚠️ Cloudflare **chặn cổng 25**, vì vậy chỉ dùng được cổng 465 hoặc 587. Worker cũng không kết nối được tới máy chủ đang đi qua proxy của Cloudflare (đám mây màu cam). Máy chủ mail thường không đi qua proxy, nên điều này hiếm khi gây vấn đề.
 
+**Cập nhật lên phiên bản mới**
+
+Lấy mã mới, nâng cấp database **trước**, rồi mới triển khai:
+
+```bash
+git pull
+```
+
+```bash
+npm run db:migrate
+```
+
+```bash
+npm run deploy
+```
+
+Nếu triển khai mã mới mà chưa nâng cấp database, giao diện sẽ báo "Database chưa được nâng cấp…". Khi đó chỉ cần chạy `npm run db:migrate`.
+
 ## Cách dùng nhanh
 
 1. **Người nhận → + Mới** để tạo danh sách. Bấm **Nhập từ file / dán**, kiểm tra phần xem trước, rồi bấm **Nhập**.
@@ -155,7 +173,8 @@ src/sender.ts     Durable Object: vòng lặp gửi, giới hạn, khung giờ, 
 src/smtp.ts       SMTP client trên cloudflare:sockets (SSL/STARTTLS/AUTH)
 src/mime.ts       Tạo email MIME (UTF-8, quoted-printable, ảnh nhúng CID)
 src/mail.ts       Ghép nội dung, biến cá nhân hóa, chân hủy đăng ký
-src/audience.ts   Chuyển bộ lọc thành SQL (chọn người nhận, bỏ trùng, danh sách chặn)
+src/audience.ts   Chuyển bộ lọc thành SQL (chọn người nhận, bỏ trùng, danh sách chặn, đồng bộ hàng đợi)
+src/stats.ts      Bộ đếm của chiến dịch (đã gửi / chờ / lỗi / bỏ qua) lưu sẵn để đỡ tốn lượt đọc
 src/symbols.ts    Đổi ký tự font Wingdings/Symbol sang Unicode khi gửi
 public/wordfix.js Xử lý nội dung từ Word (ký tự ký hiệu, dán kèm ảnh, phát hiện ảnh lỗi)
 scripts/gen-dingbats.cjs  Sinh bảng chuyển ký tự (src/dingbats-data.ts, public/dingbats-data.js)
@@ -169,6 +188,34 @@ Thư viện đọc file được đặt sẵn trong `public/vendor/`: SheetJS 0.
 
 ## Chi phí và giới hạn
 
-- Gói **Workers Free** đủ cho nhu cầu nhỏ và vừa: D1 cho 5 GB và 5 triệu lượt đọc/ngày, Durable Object SQLite có sẵn trong gói Free.
-- Nếu gửi rất nhiều (hàng chục nghìn email/ngày) hoặc danh sách rất lớn, nên dùng gói **Workers Paid** ($5/tháng) để có thêm thời gian CPU.
+Gói **Workers Free** của Cloudflare giới hạn D1 khoảng **100.000 dòng ghi** và **5 triệu dòng đọc** mỗi ngày, tính lại lúc 0h UTC (7h sáng giờ Việt Nam). Số liệu có thể thay đổi, hãy xem trang giá D1 của Cloudflare để biết con số mới nhất. Cloudflare tính theo **số dòng**, và mỗi chỉ mục của bảng cũng được tính thêm một dòng.
+
+Số dòng ghi ước tính khi gửi 1.000 email:
+
+| Việc | Dòng ghi |
+|---|---|
+| Nhập danh sách 1.000 người (làm một lần, dùng lại được cho nhiều chiến dịch) | ~4.000 |
+| Bấm **Bắt đầu**: tạo hàng đợi 1.000 người | ~4.000 |
+| Gửi: 4 dòng cho mỗi email | ~4.000 |
+| **Tổng** | **~8.000**, hoặc ~12.000 nếu tính cả lúc nhập |
+
+Như vậy gói miễn phí đủ cho khoảng **12.000 email/ngày** với danh sách đã nhập sẵn.
+
+Những việc đã được tối ưu để tiết kiệm hạn mức:
+
+- **Trang web tự làm mới** chỉ đọc bộ đếm lưu sẵn (1 dòng), không đếm lại cả nhật ký. Trang chỉ hỏi máy chủ ngay sau giờ gửi email kế tiếp, và không gọi máy chủ khi tab bị ẩn.
+- **Tạm dừng → Tiếp tục** chỉ ghi những người thay đổi (người mới thêm, người bị xóa, tên đã sửa), không tạo lại cả hàng đợi.
+- **Gửi lại từ đầu** tốn khoảng 3 dòng ghi cho mỗi người nhận.
+- **Nhập lại cùng một file** ở chế độ cập nhật chỉ ghi những người có tên hoặc dữ liệu thay đổi.
+- **Giới hạn/giờ, /ngày** không phải đếm lại sau mỗi email.
+- **Tìm kiếm trong nhật ký gửi** phải duyệt cả nhật ký của chiến dịch. Trang sẽ không tự tải lại khi ô tìm kiếm đang có chữ.
+
+Khi hết hạn mức ngày, database tạm thời không ghi được:
+
+- Nếu một email **đã gửi đi** nhưng chưa ghi được trạng thái, công cụ nhớ lại người đó và **không gửi trùng**.
+- Công cụ tự thử lại sau mỗi 10 phút, và gửi tiếp khi hạn mức được tính lại.
+
+Lưu ý khác:
+
+- Nếu gửi rất nhiều (hàng chục nghìn email/ngày) hoặc danh sách rất lớn, nên dùng gói **Workers Paid** ($5/tháng) để có hạn mức lớn hơn và thêm thời gian CPU.
 - Nội dung mỗi email (kể cả ảnh nhúng) tối đa khoảng 1,9 MB.

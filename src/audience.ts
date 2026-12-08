@@ -94,3 +94,25 @@ export function enqueueSql(campaignId: number, spec: AudienceSpec): string {
   return `INSERT OR IGNORE INTO sends (campaign_id, email, name, fields)
           SELECT ${Number(campaignId)}, r.email, r.name, r.fields ${audienceFrom(spec)} ORDER BY r.id`;
 }
+
+/**
+ * Đồng bộ hàng đợi chờ gửi với danh sách + bộ lọc hiện tại mà KHÔNG xóa rồi tạo lại cả hàng đợi
+ * (mỗi người nhận tạo lại tốn ~5 dòng ghi). Chỉ ghi những dòng thực sự thay đổi:
+ *  1. bỏ người chờ gửi không còn trong danh sách/bộ lọc (hoặc vừa bị chặn)
+ *  2. cập nhật tên/trường dữ liệu nếu đã sửa trong danh sách
+ *  3. thêm người mới
+ * Email đã gửi/lỗi/bỏ qua giữ nguyên làm lịch sử.
+ */
+export function syncQueueSql(campaignId: number, spec: AudienceSpec): string[] {
+  const id = Number(campaignId);
+  const from = audienceFrom(spec);
+  return [
+    `DELETE FROM sends WHERE campaign_id = ${id} AND status = 'pending' AND email NOT IN (SELECT r.email ${from})`,
+    // Cùng một email ở nhiều danh sách: lấy dòng có id nhỏ nhất (giống INSERT ... ORDER BY r.id)
+    `UPDATE sends SET name = a.name, fields = a.fields
+       FROM (SELECT r.email AS email, r.name AS name, r.fields AS fields, MIN(r.id) AS first_id ${from} GROUP BY r.email) AS a
+      WHERE sends.campaign_id = ${id} AND sends.status = 'pending' AND sends.email = a.email
+        AND (sends.name IS NOT a.name OR sends.fields IS NOT a.fields)`,
+    enqueueSql(id, spec),
+  ];
+}
